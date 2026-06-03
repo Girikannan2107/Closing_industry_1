@@ -1,0 +1,23 @@
+# FastAPI and Server dependencies
+fastapi>=0.100.0
+uvicorn[standard]>=0.22.0
+pydantic-settings>=2.0.0
+python-multipart>=0.0.6
+
+# Database & Celery Integration
+motor>=3.2.0        # Async MongoDB Client
+celery>=5.3.1       # Asynchronous Task Queue
+redis>=4.6.0        # Celery broker and result backend
+
+# PDF & Image Processing
+pymupdf>=1.22.0     # s01_ingestion: parsing and page extraction
+opencv-python>=4.7.0.72 # s02_preproc: CLAHE, Bilateral filtering, Deskewing
+
+# Export Engines
+openpyxl>=3.1.2     # excel_builder: Generating Excel exports
+pandas>=2.0.0
+
+# Logging & Utilities
+loguru>=0.7.0
+python-dotenv>=1.0.0
+pytest>=7.3.0
