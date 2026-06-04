@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     # Local AI Configuration
     OLLAMA_URL: str = "http://localhost:11434/api/generate"
-    OLLAMA_MODEL: str = "llama3.2-vision" # Updated to Llama 3.2
+    OLLAMA_MODEL: str = "llama3.1" # Updated to Llama 3.1 8B
 
     UPLOAD_DIR: str = "./storage/uploads"
     OUTPUT_DIR: str = "./storage/outputs"
