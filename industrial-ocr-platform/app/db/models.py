@@ -1,20 +1,19 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, Integer, String, DateTime, JSON
 from sqlalchemy.sql import func
 from app.db.database import Base
 
-class PouringRecord(Base):
-    """The SQL Table representing our extracted Product Details."""
-    __tablename__ = "pouring_records"
+class DocumentExtraction(Base):
+    """SQLAlchemy Model for the entire multi-page VLM Document Extraction."""
+    __tablename__ = "document_extractions"
 
     id = Column(Integer, primary_key=True, index=True)
+    document_id = Column(String, unique=True, index=True)
+    filename = Column(String)
+    status = Column(String, default="uploaded") # uploaded, processing, completed, failed
+    upload_time = Column(DateTime(timezone=True), server_default=func.now())
     
-    # We map these exactly to the output of our Phase 12 Schema Validator
-    heat_no = Column(String, index=True)
-    customer = Column(String)
-    grade = Column(String)
-    casting_weight = Column(Float)
-    liquid_weight = Column(Float)
-    qty = Column(Float)
-    
-    # Automatically record when the OCR engine saved this file
-    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    # Store the complex nested dicts extracted by Ollama directly as JSON
+    summary = Column(JSON, nullable=True)
+    heat_records = Column(JSON, nullable=True)
+    final_material_summary_table = Column(JSON, nullable=True)
+    error_message = Column(String, nullable=True)

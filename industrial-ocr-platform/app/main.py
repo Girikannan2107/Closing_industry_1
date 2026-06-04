@@ -1,17 +1,19 @@
 import os
 import uuid
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Depends
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from app.db.database import engine, Base
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.db.database import engine, Base, get_db
+from app.db.models import DocumentExtraction
 from app.workers.tasks import process_document_task
-from celery.result import AsyncResult
-from app.workers.celery_app import celery_app
 from app.db.session import connect_to_mongo, close_mongo_connection
 from app.api import api_router
 
-app = FastAPI(title="Industrial OCR API - Async Edition", version="2.0.0")
+app = FastAPI(title="Industrial IDP - Vision Edition", version="3.0.0")
 
 # Enable CORS for frontend integration
 app.add_middleware(
@@ -42,9 +44,12 @@ os.makedirs(STATIC_DIR, exist_ok=True)
 app.mount("/static", StaticFiles(directory="static"), name="static")
 app.mount("/assets", StaticFiles(directory="static/assets"), name="assets")
 
-# Mount API router
+# Mount API router for any additional routes you have separated
 app.include_router(api_router, prefix="/api/v1")
 
+# ==========================================
+# FRONTEND ROUTES (React UI)
+# ==========================================
 @app.get("/")
 def serve_dashboard():
     """Serves the frontend HTML dashboard."""
@@ -60,38 +65,72 @@ def serve_icons():
     """Serves the UI icons file."""
     return FileResponse(os.path.join(STATIC_DIR, "icons.svg"))
 
-@app.post("/api/v1/extract")
-async def extract_document_async(file: UploadFile = File(...)):
-    """Accepts a file, saves it, and triggers a background Celery task."""
+# ==========================================
+# OLLAMA VLM BACKEND ROUTES
+# ==========================================
+@app.post("/api/v1/documents/upload")
+async def upload_document(file: UploadFile = File(...), db: Session = Depends(get_db)):
+    """Step 1: Uploads the file and creates an initial database record."""
     if not (file.content_type.startswith("image/") or file.content_type == "application/pdf"):
         raise HTTPException(status_code=400, detail="Must be an image or PDF.")
 
-    # 1. Save the file temporarily to disk
-    file_id = str(uuid.uuid4())
+    document_id = str(uuid.uuid4())
     ext = ".pdf" if file.content_type == "application/pdf" else ".jpg"
-    temp_file_path = os.path.join(UPLOAD_DIR, f"{file_id}{ext}")
+    file_path = os.path.join(UPLOAD_DIR, f"{document_id}{ext}")
     
-    with open(temp_file_path, "wb") as f:
+    with open(file_path, "wb") as f:
         f.write(await file.read())
 
-    # 2. Send the job to the Celery Worker queue
-    task = process_document_task.delay(temp_file_path, file.filename)
-
-    # 3. Respond instantly! (Takes < 0.1 seconds)
-    return JSONResponse(status_code=202, content={
-        "message": "Document accepted for processing.",
-        "task_id": task.id,
-        "status_url": f"/api/v1/status/{task.id}"
-    })
-
-@app.get("/api/v1/status/{task_id}")
-def get_task_status(task_id: str):
-    """Check if the background OCR job is finished."""
-    task_result = AsyncResult(task_id, app=celery_app)
+    # Create initial SQLite record
+    new_doc = DocumentExtraction(
+        document_id=document_id, 
+        filename=file.filename, 
+        status="uploaded"
+    )
+    db.add(new_doc)
+    db.commit()
     
-    if task_result.state == 'PENDING':
-        return {"task_id": task_id, "status": "Processing..."}
-    elif task_result.state == 'SUCCESS':
-        return {"task_id": task_id, "status": "Completed", "result": task_result.result}
-    else:
-        return {"task_id": task_id, "status": "Failed", "error": str(task_result.info)}
+    return {"document_id": document_id, "status": "uploaded"}
+
+@app.post("/api/v1/documents/{document_id}/process")
+async def process_document(document_id: str, db: Session = Depends(get_db)):
+    """Step 2: Triggers the Local Ollama worker via Celery."""
+    doc = db.query(DocumentExtraction).filter(DocumentExtraction.document_id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found in database.")
+
+    ext = ".pdf" if doc.filename.lower().endswith(".pdf") else ".jpg"
+    file_path = os.path.join(UPLOAD_DIR, f"{document_id}{ext}")
+    
+    if not os.path.exists(file_path):
+        raise HTTPException(status_code=404, detail="File not found on disk.")
+        
+    # Trigger Background AI Worker (This connects to tasks.py which talks to Ollama)
+    process_document_task.delay(file_path, doc.filename, document_id)
+    
+    return {"status": "processing", "document_id": document_id}
+
+@app.get("/api/v1/documents/{document_id}/status")
+def get_status(document_id: str, db: Session = Depends(get_db)):
+    """Step 3: Frontend polls this to check Ollama's extraction progress."""
+    doc = db.query(DocumentExtraction).filter(DocumentExtraction.document_id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return {"status": doc.status}
+
+@app.get("/api/v1/documents/{document_id}")
+def get_document(document_id: str, db: Session = Depends(get_db)):
+    """Step 4: Fetch the final nested JSON generated by the Ollama Vision Model."""
+    doc = db.query(DocumentExtraction).filter(DocumentExtraction.document_id == document_id).first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    return {
+        "document_id": doc.document_id,
+        "filename": doc.filename,
+        "status": doc.status,
+        "summary": doc.summary,
+        "heat_records": doc.heat_records,
+        "final_material_summary_table": doc.final_material_summary_table,
+        "error": doc.error_message
+    }
